@@ -1,0 +1,12 @@
+.git
+.vercel
+.env*
+data
+**/*.sqlite*
+**/*.db*
+**/*.log
+node_modules
+dist
+test-results
+playwright-report
+
