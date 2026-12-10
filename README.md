@@ -1,74 +1,242 @@
-# Sentinal
+<div align="center"><img src="public/sentinal.svg" alt="Sentinal emblem" width="76" />SENTINAL
+Autonomous Emergency Response & Supply Chain Intelligence
+From fragmented emergency data to coordinated, actionable relief missions.
+ 
 
-A Hyderabad flood-response exercise for coordinating supply packs, relief camps and vehicle dispatches. Start at **Command centre**. A seeded run creates a real pending mission through the five-agent workflow. The operator approves every initial or revised dispatch.
 
-## Run locally
 
-Use Node.js 24 and pnpm 11.25.0. With Node and npm installed, `npm install -g pnpm@11.25.0` installs the matching package manager.
+Live demo · Quick start · 2-minute demo · Architecture
 
-```sh
+PromptWars × NIAT-CDU | 10 December 2026
+Challenge 02 — Autonomous Emergency Response & Supply Chain Logistics Swarm
+</div>The problem
+During floods and other disasters, a supply warehouse may have enough stock while a nearby relief camp still goes without essential supplies. Road closures, vehicle failures, incomplete information and competing priorities make manual coordination difficult.
+
+Emergency response requires more than locating resources on a map. It requires continually deciding what to send, where to send it, which vehicle can carry it, and how to adapt when the original plan fails.
+Our solution
+Sentinal is an interactive, AI-assisted emergency operations command centre. Five specialised agents reconcile weather, resource demand, inventory, fleet readiness and route constraints to produce feasible relief missions. An operator approves dispatch, while the system responds to changing conditions and proposes revised routes.
+
+Unlike a chatbot that merely describes what should happen, Sentinal converts coordinated decisions into stateful missions, inventory reservations, simulated vehicle movement and measurable delivery outcomes.
+Autonomy with accountability: the system plans and replans automatically; a human operator authorises initial and revised dispatches.
+
+At a glance
+5 agents	3 relief camps	5 suppliers	8 vehicles
+2,400 affected residents	1,670 requested packs	16 graph waypoints	27 road segments
+
+
+All figures above describe the seeded Hyderabad flood exercise, not actual disaster statistics.
+Challenge-to-solution mapping
+Challenge requirement	Sentinal implementation
+Monitor weather conditions	Open-Meteo current temperature, precipitation and wind, with source and timestamp
+Track vehicle locations	Time-driven simulated GPS positions, route progress, ETA and vehicle availability
+Identify available supplies	Supplier stock and camp demand reconciliation, including outstanding reservations
+Determine feasible delivery routes	Hazard-weighted Dijkstra routing over a graph with closures and alternate paths
+Coordinate orders and deliveries	Mission generation, capacity checks, reservations, operator approval and delivery settlement
+Collaborative AI agents	Five specialised agent stages sharing consistent state; Gemini supports the command decision
+Adapt to changing conditions	Incident-triggered review and replanning for road closures, flooding, breakdowns and shortages
+
+
+Two-minute judge demo
+1. Open the live demo or run locally. Select Reset demo in Command centre to restore the seeded exercise.
+2. Expand mission MS-001. Inspect its proposed cargo, vehicle, route and agent execution events. The green line is the primary route; dashed purple shows an alternative, when available.
+3. Click Approve. The mission becomes En route and its simulated vehicle, progress and ETA update with elapsed time.
+4. Before arrival, select Simulate incident → Road closure → Automatic exercise target → Trigger incident. The active route is reviewed, the road closure is displayed, and an alternative mission route is proposed.
+5. Inspect Rev 2 and the route revision event. Approve the revised dispatch to resume movement.
+6. Open Fleet management and Analytics. Observe delivery completion, inventory reconciliation and fulfilment calculated from the shared exercise state.
+What to look for: the same mission survives an unexpected disruption without duplicating reservations, silently ignoring a closure or dispatching a revised route without approval. If no feasible route exists, the mission is held rather than forcing an invalid path.
+Core capabilities
+- Command centre: geospatial view of warehouses, camps, vehicles, flood areas, closures, mission queue and operations indicators.
+- Agent activity: real execution events with timestamps, triggers, input/output summaries, outcomes and status.
+- Supply network: water, food and medical packs; supplier ledgers, camp demand, reserved stock and restocking.
+- Fleet management: cargo compatibility, vehicle capacity, existing assignments, breakdowns, repairs and simulated travel.
+- Incident simulation: test disruptions such as road closures, flooding, vehicle breakdowns, supply shortages and demand surges.
+- Analytics: delivered resources, demand fulfilment, supply and fleet utilisation derived from current simulation data.
+- Repeatable exercise: one-click reset, bundled offline basemap and deterministic planning fallback for unreliable connectivity.
+System architecture
+```mermaid
+flowchart TD
+    A["Operator console"] <-->|JSON and state polling| B["Express API"]
+    B --> C["Coordination workflow"]
+    C --> W["Weather intelligence"]
+    C --> S["Supply intelligence"]
+    C --> F["Fleet intelligence"]
+    W --> R["Route intelligence"]
+    S --> R
+    F --> R
+    R --> D["Command agent"]
+    D <-->|Validated candidates| G["Google Gemini"]
+    D --> V["Mission reservation"]
+    V --> H["Operator approval"]
+    H --> T["Simulated travel and delivery"]
+    T --> P["Versioned SQLite state"]
+    P --> B
+    B -->|New incident| C
+```
+The React client visualises the state and sends operator actions. The Express backend owns the coordination workflow, validation, routing and persistence. It calls Gemini and Open-Meteo server-side. The local SQLite snapshot is the shared state; hosted deployments persist that snapshot in private Vercel Blob.
+Five-agent workflow
+Agent	Tools and inputs	Output
+Weather Intelligence	Open-Meteo, exercise incidents, hazard flags	Weather context and hazardous segment assessment
+Supply Intelligence	Camp demand, supplier stock, reservations	Feasible stock-to-demand allocations
+Fleet	Capacity, cargo compatibility, waypoint, breakdown and assignment status	Available vehicles
+Route Intelligence	Weighted road graph, eligible vehicles and supply allocations	Feasible pickup/delivery itineraries and alternative routes
+Command	Validated candidate allocations and operational context	Gemini-assisted or deterministic mission selection
+
+
+The agents operate as specialised stages of a shared orchestration workflow, not five independent LLM instances. They exchange structured operational outputs and record execution events. The Command agent is the LLM-assisted component.
+How Gemini is grounded
+1. Deterministic tools generate feasible allocations using current stock, remaining demand, vehicle constraints and valid pickup/delivery routes.
+2. The Command agent shortlists up to 12 candidates from the highest feasible priority group.
+3. Gemini receives weather, recent incidents, camp demand and candidate IDs, quantities and route costs.
+4. A structured JSON response selects one existing candidate ID and a decision factor: urgent demand, shipment size or route cost.
+5. The server validates the response against the shortlist. Gemini cannot invent cargo quantities, vehicles, coordinates or paths.
+If no API key is configured, Gemini times out, or the response is invalid, the engine chooses a validated candidate locally. The UI explicitly identifies Gemini or deterministic mode.
+Routing and allocation
+The route engine uses Dijkstra's algorithm on a bidirectional simulation graph. Each open edge has a cost:
+weighted_cost = estimated_distance_km × (1 + 2 × hazard)
+Blocked edges are excluded. Routes must include the pickup site when cargo has not yet been collected. Alternatives are found by excluding individual primary segments and choosing the lowest-cost surviving itinerary.
+
+The deterministic command policy prioritises the highest feasible camp severity, then ranks candidates by packs per weighted kilometre. This is a practical heuristic, not a claim of globally optimal disaster logistics.
+Disruption response
+```mermaid
+stateDiagram-v2
+    [*] --> Proposed
+    Proposed --> EnRoute: Operator approval
+    EnRoute --> Delivered: Arrival and settlement
+    EnRoute --> Review: Incident
+    Review --> Revised: Feasible replacement route
+    Review --> Held: No route or vehicle failure
+    Revised --> EnRoute: Operator reapproval
+    Held --> Review: Repair or changed conditions
+    Delivered --> [*]
+```
+This is a conceptual mission lifecycle. Vehicle breakdowns preserve outstanding cargo reservations, repairs trigger route review, and isolated destinations remain held until an executable route is available.
+Operational integrity
+- Reservations prevent simultaneous missions from claiming the same supplier stock or remaining camp demand.
+- A vehicle cannot hold multiple open assignments; incompatible cargo and broken vehicles are excluded.
+- Delivery settlement debits supplier stock, credits camp delivery and releases the vehicle together.
+- Conditional writes reject stale or concurrent operator updates with HTTP 409.
+- Invalid or unavailable AI responses fall back to validated deterministic candidates.
+- Replanning pauses travel at the last reached waypoint and awaits renewed approval.
+Technology stack
+Layer	Technologies
+User interface	React 19, TypeScript, Vite
+Design system	Tailwind CSS, shadcn/ui Button, Lucide
+Mapping	Leaflet, bundled SVG OpenStreetMap basemap
+Backend	Node.js 24, Express 5
+Generative AI	Google Gemini API, structured JSON responses
+Weather	Open-Meteo
+Algorithms	Dijkstra, priority-based allocation, reservation ledger
+Persistence	SQLite; private Vercel Blob for hosted snapshots
+Analytics	Recharts
+Testing	Node.js built-in test runner
+Deployment	Vercel
+
+
+Quick start
+Requirements
+- Node.js 24.x
+- pnpm 11.25.0
+- Git
+- Optional Gemini API key for LLM-assisted command selection
+- Internet for live weather and Gemini (the core exercise has a deterministic fallback)
+Installation
+git clone https://github.com/pasupulavarshith2510-boop/sentinal.git
+cd sentinal
+npm install -g pnpm@11.25.0
 pnpm install --frozen-lockfile
 pnpm dev
-```
+Open http://127.0.0.1:5173. Vite proxies API requests to Express on port 4100. SQLite is initialised automatically in the ignored data/ directory.
+Enable Gemini (optional)
+Copy .env.example to .env and supply your own credentials:
+PORT=4100
+GEMINI_API_KEY=your_api_key_here
+GEMINI_MODEL=gemini-3.5-flash
+SENTINAL_DB=data/sentinal.sqlite
+Use a Gemini model available to your account. Restart the development server after changing configuration. Obtain an API key from Google AI Studio.
 
-Open **http://127.0.0.1:5173**. Vite proxies `/api` to Express on port 4100. The SQLite database is created in the ignored `data/` directory on first access. The bundled OpenStreetMap basemap works offline.
-
-For Gemini, copy `.env.example` to `.env`, set `GEMINI_API_KEY` on the server and restart. Set `GEMINI_MODEL` to a Flash model available to that account. With no key, a timeout, or an invalid model response, the command agent uses deterministic ranking. The UI identifies the mode used for the latest proposal. A failed weather request displays the source as unavailable.
-
-```sh
+Never commit or share the actual key. Without a working key, Sentinal remains usable in deterministic mode.
+Build and test
 pnpm test
 pnpm run build
 pnpm start
-```
+Production serves the client and API at http://127.0.0.1:4100.
+Repository structure
+sentinal/
+├── api/
+│   └── index.mjs          # Hosted Express entry point
+├── public/
+│   ├── sentinal.svg       # Brand emblem
+│   └── map/              # Offline basemap and attribution
+├── scripts/
+│   └── dev.mjs            # Development launcher
+├── server/
+│   ├── agents.mjs         # Agent coordination, Gemini, incident handling
+│   ├── app.mjs            # Express API and validation
+│   ├── domain.mjs         # Routing, offers, reservations and travel
+│   ├── seed.mjs           # Hyderabad exercise
+│   ├── start.mjs          # Production server
+│   └── store.mjs          # SQLite and hosted snapshot persistence
+├── src/
+│   ├── App.tsx            # Command centre and operator workflow
+│   ├── Map.tsx            # Geographic visualisation
+│   ├── Analytics.tsx      # Operational metrics
+│   ├── panels.tsx         # Supply, fleet and agent panels
+│   └── components/       # Reusable interface components
+├── tests/                 # Automated regression tests
+├── .env.example           # Public configuration template
+├── package.json
+├── pnpm-lock.yaml
+└── vercel.json
+API
+Method	Endpoint	Purpose
+GET	/api	Read exercise state, settle completed trips and refresh weather when due
+POST	/api	Perform a validated, versioned operator action
 
-The production server serves the built client and API at **http://127.0.0.1:4100**.
 
-## Two-minute demo
+Supported action types: coordinate, approve, incident, repair, restock, cancel, reset.
 
-1. Click **Reset demo**. The simulation seeds three camps, five suppliers, eight vehicles, 2,400 affected residents and 1,670 requested packs. Five agent events record the new proposal.
-2. Expand **MS-001** in the mission queue. Inspect its cargo, vehicle and waypoint sequence. The solid green map line is the proposed route. The dashed purple line is an alternate.
-3. Click **Approve**. The mission changes to **En route**. Vehicle positions, ETA and progress advance with elapsed time. Each estimated kilometre takes 15 seconds in the exercise.
-4. Before delivery, select **Simulate incident → Road closure → Automatic exercise target → Trigger incident**. This closes the next segment of the moving mission. Look for **Rev 2**, the red closure, a new green route and a route-revision event. The revised dispatch waits for approval.
-5. Approve again. Open **Fleet management** to follow the truck. Once the trip finishes, **Analytics** shows delivered packs, fleet utilisation and fulfilment from the same persisted state.
-6. Try the other incident types or add stock in **Supply network**. A breakdown holds the load, and **Repair** recomputes its route. If all connections to a camp close, the queue explains the hold. **Reset demo** restores the starting exercise in one click.
+Example request to initiate coordination:
+{
+  "type": "coordinate",
+  "version": 1
+}
+Use the current version from GET rather than assuming version 1. A stale version returns HTTP 409 and requires refreshing the state.
+Deployment
+Import the repository into Vercel as a Vite project using Node.js 24 and branch main. Connect a private Vercel Blob store to the project. Vercel provides BLOB_READ_WRITE_TOKEN server-side. Configure the optional Gemini environment variables and redeploy.
 
-## Architecture
+The hosted function loads a SQLite snapshot into a temporary directory, applies the operation and conditionally persists the snapshot using an ETag. A missing Blob configuration returns HTTP 503 instead of silently losing exercise data. This architecture is appropriate for a small shared demo, not a high-volume operational dispatch service.
+Validation and evaluation
+The repository includes automated tests covering:
+Test area	Coverage
+Routing	Hazard-weighted paths, blocked roads, disconnected graph
+Allocation	Capacity, stock, remaining demand and duplicate assignment constraints
+Mission lifecycle	Approval, simulated travel, exactly-once delivery settlement
+Multi-agent coordination	Initial proposal, disruption, replanning, breakdown and repair
+Gemini	Valid candidate selection and invalid-response fallback
+API	Persistence, stale-write rejection and reset
+Seed	Expected exercise population, fleet and suppliers
 
-| Component                          | Responsibility                                                                                              |
-| ---------------------------------- | ----------------------------------------------------------------------------------------------------------- |
-| React, TypeScript, Vite            | Responsive operator console, mission approval, incident controls and live state polling                     |
-| Tailwind, shadcn/ui Button, Lucide | Keyboard-accessible controls, status treatments and map symbols                                             |
-| Leaflet and OpenStreetMap          | Offline Hyderabad basemap, simulated fleet, warehouses, camps, flood areas, closures and alternative routes |
-| Express                            | Same-origin JSON actions, input validation, server-side weather and Gemini requests                         |
-| SQLite                             | Atomic versioned simulation snapshot shared by all five agents                                              |
-| Recharts                           | Demand, stock and delivery comparisons calculated from the current ledger                                   |
 
-### Agent tools and execution
+Run pnpm test to obtain the current results. No unmeasured accuracy, response-time savings or real-world impact figures are claimed.
 
-- **Weather Intelligence** takes Open-Meteo's Hyderabad current conditions and exercise incident reports. It records the weather source and counts hazardous open segments. Weather is fetched during coordination and refreshed every 15 minutes while the dashboard is open. Exercise flooding controls the road penalties.
-- **Supply Intelligence** joins camp demand to supplier stock by category and subtracts outstanding reservations. Its output contains feasible supplier/camp/category combinations and available quantities.
-- **Fleet** reads vehicle class, capacity, current waypoint, breakdown status and existing assignments. It returns eligible vehicles and confirms delivery on arrival.
-- **Route Intelligence** runs Dijkstra over a bidirectional graph. Blocked edges are excluded. Edge cost is estimated distance multiplied by `1 + 2 × hazard`. Alternative routes are found by excluding individual primary segments and choosing the lowest-cost surviving itinerary. Pickup and destination are both required.
-- **Command** combines the outputs and restricts proposals to the highest feasible priority. Gemini may choose only from a short list of validated allocation IDs and decision factors. The server derives all quantities, coordinates, paths and results. Deterministic mode ranks loads by packs per weighted kilometre. Each run logs its trigger, inputs, outputs, status and timestamp.
+Suggested evaluation criteria during the demo: valid routes avoid closed segments, proposed loads fit capacity, reservations remain consistent, delivery changes the ledger once, and incident-driven revisions require approval.
+Impact and future scope
+Sentinal demonstrates how structured AI decisions and deterministic logistics tools can give relief coordinators a common operational view, reduce manual reconciliation and support faster adaptation when conditions change.
 
-### Inventory, travel and concurrency
-
-An outstanding mission reserves its full load against both the supplier and the camp. Stock remains in the reserved ledger until receipt. Delivery debits the supplier, credits the camp and releases the vehicle together. A released reservation restores availability. Medical vans accept medical cargo only. No vehicle can hold two open assignments.
-
-Vehicle movement follows elapsed wall time. A read or write settles completed trips, even after a browser closes. Replanning pauses travel at the last reached graph waypoint. The new route must pass through the pickup site if the vehicle has yet to reach it. The route progress bar resets for the revised leg.
-
-`GET /api` reads the shared exercise. `POST /api` accepts a current `version` and one of `coordinate`, `approve`, `incident`, `repair`, `restock`, `cancel` or `reset`. Conditional writes reject stale or concurrent operator actions with HTTP 409. The UI refreshes state and displays the conflict.
-
-## Vercel
-
-Import the repository as a Vite project with Node.js 24 and production branch `main`. Connect a **private Vercel Blob** store to the project before deployment. Vercel provides the server-only `BLOB_READ_WRITE_TOKEN`. Optionally configure the Gemini variables in the project environment and redeploy.
-
-The function in `api/index.mjs` exposes the same Express app as local development. Each hosted request opens a private SQLite snapshot in a temporary directory. State changes write the snapshot back to private Blob using a conditional ETag. Reads bypass the Blob cache. A missing store produces a 503 so the dashboard cannot silently lose its state after a cold start. This small shared-exercise design trades throughput for simple durable deployment.
-
-## Scope and limitations
-
-All camps, supplies, hazards, vehicles, GPS positions and delivery confirmations are simulated. A pack is a standard loading unit across categories. The graph uses approximate waypoint distances, omits street turn restrictions and has no live road-closure feed. Routes are estimates for demonstrations and cannot certify real-world emergency access. Open-Meteo current conditions are external model data with a source timestamp, independent of the exercise.
-
-The demo has a shared operator role. Anyone with access to the deployment can change or reset the same simulation. Long-running operational use would need authentication, separate exercises, durable event retention, background execution and verified field data. The activity log retains the latest 180 agent events. Weather and Gemini require network access. Delivery needs only the persisted exercise state and clock.
-
-The basemap carries attribution in the map and in [the map source notes](public/map/ATTRIBUTION.txt). Dependencies, build products, working databases, logs and credentials are excluded from Git.
+A production system would require validated road and hazard feeds, verified supplier inventories, actual GPS telemetry, authenticated multi-role access, independent exercises, durable event retention, background processing, stronger availability guarantees and integration with emergency authorities.
+Limitations and responsible use
+- All relief camps, stock levels, vehicle positions, hazard incidents and delivery confirmations are simulated.
+- Open-Meteo conditions are external weather model data, not verified field reports or official emergency alerts. Exercise flooding determines simulated hazard penalties.
+- Waypoint distances are approximate; the graph does not model all streets or turn restrictions.
+- The simulated travel rate is 15 seconds per estimated kilometre, not a real ETA.
+- The hosted demo uses a shared operator role; anyone with access can alter or reset that exercise.
+- Sentinal is a hackathon prototype, not a certified emergency-dispatch system. Routes must not be treated as verified safe in a real disaster. Human authorities remain responsible for operational decisions.
+Credits
+- Google Gemini — LLM-assisted command selection
+- Open-Meteo — weather conditions
+- OpenStreetMap contributors — map data; see [basemap attribution](public/map/ATTRIBUTION.txt)
+- Leaflet — map rendering
+Built for PromptWars × NIAT-CDU, hosted on Hack2skill.
+<div align="center">
+SENTINAL — Coordinated intelligence when it matters most.
+</div>
