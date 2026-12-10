@@ -1,6 +1,6 @@
 import express from "express";
 import { seed } from "./seed.mjs";
-import { action, coordinate } from "./agents.mjs";
+import { action, assessWeather, coordinate } from "./agents.mjs";
 import { settle, tracker } from "./domain.mjs";
 import { withState } from "./store.mjs";
 export function createApp(deps) {
@@ -33,7 +33,11 @@ export function createApp(deps) {
           await coordinate(s, "Scenario initialised", deps);
           return { state: s, save: true };
         }
-        const changed = settle(s);
+        let changed = settle(s);
+        if (!write && Date.now() - (s.weather.checked ?? 0) >= 900000) {
+          await assessWeather(s, "Scheduled weather refresh", deps?.weather);
+          changed = true;
+        }
         if (write) await action(s, req.body, deps);
         return { state: s, save: changed || write };
       });
@@ -54,14 +58,12 @@ export function createApp(deps) {
     const status = err.status || 500;
     if (status >= 500)
       console.error("Simulation request failed", err.name, err.code ?? "");
-    res
-      .status(status)
-      .json({
-        error:
-          status < 500 || status === 503
-            ? err.message
-            : "Simulation storage is temporarily unavailable. Please retry.",
-      });
+    res.status(status).json({
+      error:
+        status < 500 || status === 503
+          ? err.message
+          : "Simulation storage is temporarily unavailable. Please retry.",
+    });
   });
   return app;
 }

@@ -13,6 +13,7 @@ import {
   LocateFixed,
   MapPin,
   Radio,
+  CloudRain,
   Expand,
   Shrink,
 } from "lucide-react";
@@ -203,7 +204,16 @@ export default function OpsMap({ s }: { s: State }) {
             weight: 3.6,
             opacity: 1,
           })
-            .bindTooltip(m.id + " · estimated route")
+            .bindTooltip(
+              m.id +
+                " · " +
+                m.status +
+                " · " +
+                Math.floor(m.progress * 100) +
+                "% · " +
+                m.route.km +
+                " km estimated",
+            )
             .addTo(group);
         }
       }
@@ -286,6 +296,19 @@ export default function OpsMap({ s }: { s: State }) {
             ))}
           </div>
         )}
+        <span
+          className="map-weather"
+          title={
+            s.weather.time
+              ? "Current weather · " + s.weather.time + " IST"
+              : "Weather service unavailable"
+          }
+        >
+          <CloudRain size={12} />
+          {s.weather.source === "Open-Meteo"
+            ? s.weather.temp + " °C · Open-Meteo"
+            : "Weather offline"}
+        </span>
         <span className="map-caption">
           <Radio size={11} /> Estimated routes
         </span>

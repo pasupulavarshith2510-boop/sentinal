@@ -151,12 +151,8 @@ export async function chooseOffer(s, offers) {
     };
   }
 }
-export async function coordinate(
-  s,
-  trigger,
-  { weather = weatherTool, choose = chooseOffer, plan = true } = {},
-) {
-  s.weather = await weather();
+export async function assessWeather(s, trigger, weather = weatherTool) {
+  s.weather = { ...(await weather()), checked: Date.now() };
   const risky = s.edges.filter((e) => e.hazard > 0 && !e.blocked).length;
   log(
     s,
@@ -169,6 +165,13 @@ export async function coordinate(
       risky +
       " open road segment(s) carry a flood penalty.",
   );
+}
+export async function coordinate(
+  s,
+  trigger,
+  { weather = weatherTool, choose = chooseOffer, plan = true } = {},
+) {
+  await assessWeather(s, trigger, weather);
   const allocations = supplyTool(s);
   log(
     s,

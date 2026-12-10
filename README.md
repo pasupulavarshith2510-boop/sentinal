@@ -45,7 +45,7 @@ The production server serves the built client and API at **http://127.0.0.1:4100
 
 ### Agent tools and execution
 
-- **Weather Intelligence** takes Open-Meteo's Hyderabad current conditions and exercise incident reports. It records the weather source and counts hazardous open segments. Weather is fetched during coordination and cached for 15 minutes. Exercise flooding controls the road penalties.
+- **Weather Intelligence** takes Open-Meteo's Hyderabad current conditions and exercise incident reports. It records the weather source and counts hazardous open segments. Weather is fetched during coordination and refreshed every 15 minutes while the dashboard is open. Exercise flooding controls the road penalties.
 - **Supply Intelligence** joins camp demand to supplier stock by category and subtracts outstanding reservations. Its output contains feasible supplier/camp/category combinations and available quantities.
 - **Fleet** reads vehicle class, capacity, current waypoint, breakdown status and existing assignments. It returns eligible vehicles and confirms delivery on arrival.
 - **Route Intelligence** runs Dijkstra over a bidirectional graph. Blocked edges are excluded. Edge cost is estimated distance multiplied by `1 + 2 × hazard`. Alternative routes are found by excluding individual primary segments and choosing the lowest-cost surviving itinerary. Pickup and destination are both required.
