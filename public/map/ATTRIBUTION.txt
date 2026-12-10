@@ -1,0 +1,15 @@
+Central Hyderabad basemap
+
+Geographic features © OpenStreetMap contributors, distributed under the Open Database License 1.0.
+https://www.openstreetmap.org/copyright
+https://opendatacommons.org/licenses/odbl/1-0/
+
+Source: OpenFreeMap's 2026-11-22 OpenMapTiles planet release, zoom 13.
+https://tiles.openfreemap.org/planet/20261122_124456_pt/{z}/{x}/{y}.pbf
+https://openfreemap.org/
+https://www.openmaptiles.org/
+
+hyderabad.svg is a locally rendered, generalized street map of the area between
+17.29°N–17.50°N and 78.345°E–78.62°E, projected in Web Mercator.
+It contains selected streets, waterways, railways, land cover, and place labels.
+The simulation overlays and routing graph are independently maintained.
