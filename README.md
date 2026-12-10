@@ -5,7 +5,7 @@ From fragmented emergency data to coordinated, actionable relief missions.
 
 
 
-Live demo · Quick start · 2-minute demo · Architecture
+Live demo · Quick start · Judge demo · Architecture · Quality assurance
 
 PromptWars × NIAT-CDU | 10 December 2026
 Challenge 02 — Autonomous Emergency Response & Supply Chain Logistics Swarm
@@ -117,6 +117,12 @@ Operational integrity
 - Conditional writes reject stale or concurrent operator updates with HTTP 409.
 - Invalid or unavailable AI responses fall back to validated deterministic candidates.
 - Replanning pauses travel at the last reached waypoint and awaits renewed approval.
+Reliability and accessibility hardening
+- Weather-driven replanning captures the effective time before external weather I/O so a waypoint boundary cannot inadvertently let a moving vehicle cross a newly blocked segment without reapproval.
+- Malformed or empty Gemini responses trigger deterministic fallback; non-answer thought parts are excluded from response parsing.
+- API commands are schema-validated with a 10 KB request limit, same-origin safeguards and optimistic concurrency checks. Credentials stay on the server.
+- The client avoids unnecessary idle updates and hidden-tab polling; returning to a visible tab triggers an immediate refresh. Analytics is loaded separately from the main dashboard.
+- Keyboard-accessible dialogs, a skip-to-content link, visible focus indicators, improved text contrast, reduced-motion support and labelled map controls support accessible operation.
 Technology stack
 Layer	Technologies
 User interface	React 19, TypeScript, Vite
@@ -173,6 +179,7 @@ sentinal/
 │   ├── agents.mjs         # Agent coordination, Gemini, incident handling
 │   ├── app.mjs            # Express API and validation
 │   ├── domain.mjs         # Routing, offers, reservations and travel
+│   ├── weather.mjs        # Weather retrieval and caching
 │   ├── seed.mjs           # Hyderabad exercise
 │   ├── start.mjs          # Production server
 │   └── store.mjs          # SQLite and hosted snapshot persistence
@@ -181,6 +188,9 @@ sentinal/
 │   ├── Map.tsx            # Geographic visualisation
 │   ├── Analytics.tsx      # Operational metrics
 │   ├── panels.tsx         # Supply, fleet and agent panels
+│   ├── mapLayers.ts        # Map-layer rendering utilities
+│   ├── metrics.ts          # Derived operational metrics
+│   ├── useSimulation.ts    # Simulation state and polling lifecycle
 │   └── components/       # Reusable interface components
 ├── tests/                 # Automated regression tests
 ├── .env.example           # Public configuration template
@@ -212,12 +222,29 @@ Routing	Hazard-weighted paths, blocked roads, disconnected graph
 Allocation	Capacity, stock, remaining demand and duplicate assignment constraints
 Mission lifecycle	Approval, simulated travel, exactly-once delivery settlement
 Multi-agent coordination	Initial proposal, disruption, replanning, breakdown and repair
-Gemini	Valid candidate selection and invalid-response fallback
-API	Persistence, stale-write rejection and reset
+Gemini	Valid candidate selection, thought-part filtering, empty candidates and fallback
+Weather	Cache/staleness behaviour and waypoint-boundary regression
+API	Persistence, stale-write rejection, invalid commands, restock bounds, cancellation constraints and reset
 Seed	Expected exercise population, fleet and suppliers
 
 
-Run pnpm test to obtain the current results. No unmeasured accuracy, response-time savings or real-world impact figures are claimed.
+Latest reported local QA checkpoint — 10 December 2026
+Check	Result
+Automated regression suite	20 passed, 0 failed, 0 skipped
+TypeScript	0 errors; strict checks passed
+Production build	Passed
+Browser mission lifecycle	Dispatch, incident-triggered route revision, reapproval and delivery verified
+Additional browser scenarios	Breakdown, repair, cancellation, shortage, demand surge, restocking and refresh persistence verified
+Browser errors	No console/page errors or failed HTTP requests observed in inspected sessions
+Accessibility	Keyboard and responsive UI inspection; improved focus, contrast and map controls
+
+
+These results describe the local candidate documented in the engineering QA report. Re-run the commands against the exact checked-out revision to reproduce the results. The local Gemini tests used mocked responses and deterministic fallback because an API key was not configured in that environment. A live Gemini request requires valid server-side credentials. The dependency vulnerability audit could not be completed at that checkpoint because pnpm was not available on the shell PATH; no claim of a clean audit is made.
+pnpm test
+pnpm exec tsc --noEmit
+pnpm run build
+pnpm audit --prod
+No unmeasured accuracy, response-time savings or real-world impact figures are claimed.
 
 Suggested evaluation criteria during the demo: valid routes avoid closed segments, proposed loads fit capacity, reservations remain consistent, delivery changes the ledger once, and incident-driven revisions require approval.
 Impact and future scope
@@ -231,6 +258,8 @@ Limitations and responsible use
 - The simulated travel rate is 15 seconds per estimated kilometre, not a real ETA.
 - The hosted demo uses a shared operator role; anyone with access can alter or reset that exercise.
 - Sentinal is a hackathon prototype, not a certified emergency-dispatch system. Routes must not be treated as verified safe in a real disaster. Human authorities remain responsible for operational decisions.
+Development and verification
+Sentinal was developed during PromptWars × NIAT-CDU using AI-assisted engineering tools. Codex supported the initial full-stack implementation and subsequent engineering hardening; FreeBuff contributed interface refinements; Google Antigravity supported the final code review, browser verification, accessibility polish and targeted regression fixes. Changes were reviewed against the original working implementation, with the final emphasis on correctness, reproducibility and maintaining a reliable demonstration.
 Credits
 - Google Gemini — LLM-assisted command selection
 - Open-Meteo — weather conditions
