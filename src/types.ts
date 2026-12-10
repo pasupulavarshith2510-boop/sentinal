@@ -14,7 +14,7 @@ export type Camp = {
   id: string;
   name: string;
   node: string;
-  priority: string;
+  priority: "Critical" | "High" | "Moderate";
   residents: number;
   demand: Stock;
   delivered: Stock;
@@ -35,7 +35,7 @@ export type Mission = {
   vehicle: string;
   category: Cargo;
   qty: number;
-  status: string;
+  status: "Awaiting approval" | "En route" | "Held" | "Delivered" | "Cancelled";
   route: Route;
   alternative: Route | null;
   progress: number;
@@ -47,12 +47,16 @@ export type Mission = {
 };
 export type Event = {
   id: number;
-  agent: string;
+  agent: "Weather" | "Supply" | "Fleet" | "Route" | "Command";
   action: string;
   input: string;
   output: string;
   at: number;
   status: string;
+  /** Present when the command agent records which reasoning path ran. */
+  mode?: "Deterministic" | "Gemini";
+  /** Present when the event belongs to a specific mission. */
+  mission?: string;
 };
 export type Incident = {
   id: number;
@@ -74,7 +78,7 @@ export type State = {
   events: Event[];
   incidents: Incident[];
   replans: number;
-  mode: string;
+  mode: "Deterministic" | "Gemini";
   weather: {
     source: string;
     temp?: number;
@@ -86,3 +90,11 @@ export type State = {
 export const cargo: Cargo[] = ["Water", "Food", "Medical"];
 export const openMission = (m: Mission) =>
   ["Awaiting approval", "En route", "Held"].includes(m.status);
+
+type CommandArgs =
+  | [type: "reset" | "coordinate"]
+  | [type: "approve" | "cancel" | "repair", data: { id: string }]
+  | [type: "restock", data: { id: string; category: Cargo; qty: number }]
+  | [type: "incident", data: { incident: string; target: string }];
+
+export type Run = (...args: CommandArgs) => Promise<boolean>;

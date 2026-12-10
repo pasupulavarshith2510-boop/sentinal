@@ -7,10 +7,16 @@ export function requireRule(condition, message) {
 export const edgeFor = (s, a, b) =>
   s.edges.find((e) => (e.a === a && e.b === b) || (e.a === b && e.b === a));
 const round = (n) => Math.round(n * 100) / 100;
+// Rain increases the exercise penalty only on roads already flagged by the
+// simulation. An observation alone never closes a road or changes its distance.
+const hazardFactor = (s) =>
+  s.weather?.source === "Open-Meteo" && s.weather.rain > 0 ? 3 : 2;
+
 export function shortest(s, start, end, exclude = null) {
   const best = new Map([[start, 0]]),
     prev = new Map(),
     pending = new Set(Object.keys(s.nodes));
+  const factor = hazardFactor(s);
   while (pending.size) {
     let next = null,
       min = Infinity;
@@ -35,7 +41,7 @@ export function shortest(s, start, end, exclude = null) {
       if (e.blocked || e.id === exclude || (next !== e.a && next !== e.b))
         continue;
       const to = e.a === next ? e.b : e.a,
-        cost = min + e.km * (1 + e.hazard * 2);
+        cost = min + e.km * (1 + e.hazard * factor);
       if (pending.has(to) && cost < (best.get(to) ?? Infinity)) {
         best.set(to, cost);
         prev.set(to, next);
@@ -97,10 +103,15 @@ export function supplyTool(s) {
 export function routingTool(s, allocations, fleet) {
   const ranks = { Critical: 0, High: 1, Moderate: 2 },
     offers = [];
+  // Cargo categories and co-located vehicles share the same pickup itinerary.
+  const routes = new Map();
   for (const { c, k, w, units } of allocations)
     for (const v of fleet) {
       if (!v.accepts.includes(k)) continue;
-      const route = itinerary(s, v.node, w.node, c.node);
+      const key = [v.node, w.node, c.node].join("/");
+      if (!routes.has(key))
+        routes.set(key, itinerary(s, v.node, w.node, c.node));
+      const route = routes.get(key);
       if (route) {
         const qty = Math.min(units, v.capacity);
         offers.push({
@@ -121,7 +132,15 @@ export function routingTool(s, allocations, fleet) {
       a.rank - b.rank || b.score - a.score || a.key.localeCompare(b.key),
   );
 }
-export function log(s, agent, action, input, output, status = "Complete") {
+export function log(
+  s,
+  agent,
+  action,
+  input,
+  output,
+  status = "Complete",
+  extra = {},
+) {
   s.events.unshift({
     id: ++s.serial,
     agent,
@@ -130,6 +149,7 @@ export function log(s, agent, action, input, output, status = "Complete") {
     output,
     status,
     at: Date.now(),
+    ...extra,
   });
   s.events = s.events.slice(0, 180);
 }
@@ -213,7 +233,7 @@ export function settle(s, now = Date.now()) {
       c = s.camps.find((c) => c.id === m.camp),
       v = s.vehicles.find((v) => v.id === m.vehicle);
     requireRule(
-      w.stock[m.category] >= m.qty,
+      w && c && v && w.stock[m.category] >= m.qty,
       "Reserved inventory unavailable.",
     );
     w.stock[m.category] -= m.qty;
@@ -233,6 +253,8 @@ export function settle(s, now = Date.now()) {
         " packs received at " +
         c.name +
         ".",
+      "Complete",
+      { mission: m.id },
     );
     changed = true;
   }
@@ -273,5 +295,7 @@ export function approve(s, id) {
     "Dispatch approved",
     m.id + " · operator approval",
     v.id + " dispatched to " + c.name + ".",
+    "Complete",
+    { mission: m.id },
   );
 }

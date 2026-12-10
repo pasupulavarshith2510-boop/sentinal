@@ -44,6 +44,41 @@ test("Gemini decisions resolve only to known offers and invalid decisions fall b
     const invalid = await chooseOffer(s, offers);
     assert.equal(invalid.mode, "Deterministic");
     assert.equal(invalid.offer, offers[0]);
+    let signal;
+    mock.mock.mockImplementation(async (_url, options) => {
+      signal = options.signal;
+      throw new DOMException("Provider deadline", "TimeoutError");
+    });
+    const timedOut = await chooseOffer(s, offers);
+    assert.ok(signal instanceof AbortSignal);
+    assert.equal(timedOut.mode, "Deterministic");
+    assert.equal(timedOut.offer, offers[0]);
+    mock.mock.mockImplementation(async () =>
+      Response.json({
+        candidates: [
+          {
+            content: {
+              parts: [
+                { thought: true, text: '{"key":"wrong","factor":"route cost"}' },
+                {
+                  text: JSON.stringify({
+                    key: offers[1].key,
+                    factor: "shipment size",
+                  }),
+                },
+              ],
+            },
+          },
+        ],
+      }),
+    );
+    const withThought = await chooseOffer(s, offers);
+    assert.equal(withThought.mode, "Gemini");
+    assert.equal(withThought.offer, offers[1]);
+    mock.mock.mockImplementation(async () => Response.json({ candidates: [] }));
+    const emptyCandidates = await chooseOffer(s, offers);
+    assert.equal(emptyCandidates.mode, "Deterministic");
+    assert.equal(emptyCandidates.offer, offers[0]);
   } finally {
     if (key === undefined) delete process.env.GEMINI_API_KEY;
     else process.env.GEMINI_API_KEY = key;

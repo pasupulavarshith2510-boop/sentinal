@@ -1,39 +1,56 @@
 import { useEffect, useRef, useState } from "react";
 import L from "leaflet";
-import { renderToStaticMarkup } from "react-dom/server";
 import {
-  Warehouse,
-  Tent,
-  Truck,
-  TriangleAlert,
-  Plus,
-  Minus,
-  Scan,
+  CloudRain,
+  Expand,
   Layers3,
   LocateFixed,
   MapPin,
+  Minus,
+  Plus,
   Radio,
-  CloudRain,
-  Expand,
+  Scan,
   Shrink,
+  Tent,
+  TriangleAlert,
+  Truck,
+  Warehouse,
 } from "lucide-react";
 import "leaflet/dist/leaflet.css";
 import type { State } from "./types";
 import { openMission } from "./types";
+
+import {
+  drawNetwork,
+  drawRoutes,
+  syncMarkers,
+  type MapMarkers,
+} from "./mapLayers";
+
 type LayerKey = "network" | "routes" | "facilities" | "vehicles" | "hazards";
 export default function OpsMap({ s }: { s: State }) {
-  const host = useRef<HTMLDivElement>(null),
-    map = useRef<L.Map | null>(null),
-    overlays = useRef<L.LayerGroup | null>(null);
+  const host = useRef<HTMLDivElement>(null);
+  const map = useRef<L.Map | null>(null);
+  const groups = useRef<{ roads: L.LayerGroup; routes: L.LayerGroup } | null>(
+    null,
+  );
+  const markers = useRef<MapMarkers>(new Map());
+  const lastDraw = useRef("");
+  const progressLines = useRef(new Map<string, L.Polyline>());
+  const [ready, setReady] = useState(false);
   const [layers, setLayers] = useState<Record<LayerKey, boolean>>({
-      network: true,
-      routes: true,
-      facilities: true,
-      vehicles: true,
-      hazards: true,
-    }),
-    [menu, setMenu] = useState(false),
-    [wide, setWide] = useState(false);
+    network: true,
+    routes: true,
+    facilities: true,
+    vehicles: true,
+    hazards: true,
+  });
+  const [menu, setMenu] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+  const panel = useRef<HTMLElement>(null);
+  const layerMenuRef = useRef<HTMLDivElement>(null);
+  const layerButtonRef = useRef<HTMLButtonElement>(null);
+
   const fit = () => {
     if (map.current && host.current) {
       map.current.fitBounds(
@@ -45,6 +62,7 @@ export default function OpsMap({ s }: { s: State }) {
       );
     }
   };
+
   useEffect(() => {
     if (!host.current) return;
     const m = L.map(host.current, {
@@ -73,270 +91,317 @@ export default function OpsMap({ s }: { s: State }) {
       },
     ).addTo(m);
     map.current = m;
-    overlays.current = L.layerGroup().addTo(m);
+    groups.current = {
+      roads: L.layerGroup().addTo(m),
+      routes: L.layerGroup().addTo(m),
+    };
     fit();
     const ro = new ResizeObserver(() => {
       m.invalidateSize();
-      fit();
     });
     ro.observe(host.current);
+    // Vehicle markers glide between polls. Disable that while zooming so the
+    // map itself stays crisp.
+    const zooming = () => host.current?.classList.add("zooming");
+    const zoomed = () => host.current?.classList.remove("zooming");
+    m.on("zoomstart", zooming);
+    m.on("zoomend", zoomed);
+    setReady(true);
     return () => {
       ro.disconnect();
+      m.off("zoomstart", zooming);
+      m.off("zoomend", zoomed);
       m.remove();
       map.current = null;
+      groups.current = null;
+      markers.current.clear();
+      progressLines.current.clear();
+      lastDraw.current = "";
+      setReady(false);
     };
   }, []);
+
   useEffect(() => {
-    if (!wide) return;
-    const close = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setWide(false);
-    };
-    window.addEventListener("keydown", close);
-    return () => window.removeEventListener("keydown", close);
-  }, [wide]);
+    if (!ready) return;
+    const frame = requestAnimationFrame(() => {
+      map.current?.invalidateSize();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [ready, expanded]);
+
   useEffect(() => {
-    const group = overlays.current;
-    if (!group) return;
-    group.clearLayers();
-    const pt = (id: string): L.LatLngTuple => [
-      s.nodes[id].lat,
-      s.nodes[id].lng,
-    ];
-    const marker = (
-      pos: L.LatLngTuple,
-      style: string,
-      Icon: typeof Truck,
-      label: string,
-      offset: L.PointTuple = [13, 13],
-    ) => {
-      const html = renderToStaticMarkup(
-        <span className={"pin " + style}>
-          <Icon size={15} strokeWidth={2.3} />
-        </span>,
-      );
-      const el = document.createElement("span");
-      el.textContent = label;
-      L.marker(pos, {
-        title: label,
-        icon: L.divIcon({
-          className: "marker-wrap",
-          html,
-          iconSize: [26, 26],
-          iconAnchor: offset,
-        }),
-      })
-        .bindPopup(el)
-        .addTo(group);
+    if (!menu) return;
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target;
+      if (
+        target instanceof Node &&
+        !layerMenuRef.current?.contains(target) &&
+        !layerButtonRef.current?.contains(target)
+      ) {
+        setMenu(false);
+      }
     };
-    for (const e of s.edges) {
-      if (layers.network || (layers.hazards && e.blocked))
-        L.polyline([pt(e.a), pt(e.b)], {
-          color: e.blocked && layers.hazards ? "#f17b73" : "#6b8992",
-          weight: e.blocked && layers.hazards ? 3 : 1,
-          opacity: e.blocked ? 0.9 : 0.32,
-          dashArray: e.blocked ? "5 6" : undefined,
-        })
-          .bindTooltip(
-            s.nodes[e.a].name +
-              " – " +
-              s.nodes[e.b].name +
-              " · " +
-              e.km +
-              " km" +
-              (e.blocked ? " · Closed" : ""),
-          )
-          .addTo(group);
-      if (e.blocked && layers.hazards) {
-        const a = pt(e.a),
-          b = pt(e.b);
-        marker(
-          [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2],
-          "danger",
-          TriangleAlert,
-          "Closed road · " + s.nodes[e.a].name + " / " + s.nodes[e.b].name,
-        );
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setMenu(false);
+        layerButtonRef.current?.focus();
       }
-    }
-    if (layers.hazards)
-      for (const i of s.incidents.filter(
-        (i) => i.type === "Flooding" && i.node,
-      )) {
-        const [y, x] = pt(i.node!);
-        L.polygon(
-          [
-            [y + 0.007, x - 0.009],
-            [y + 0.009, x + 0.002],
-            [y + 0.004, x + 0.012],
-            [y - 0.006, x + 0.011],
-            [y - 0.009, x - 0.002],
-            [y - 0.004, x - 0.013],
-          ],
-          {
-            color: "#f27868",
-            weight: 1.4,
-            dashArray: "4 5",
-            fillColor: "#e7634c",
-            fillOpacity: 0.14,
-          },
-        )
-          .bindTooltip("Simulated flood zone")
-          .addTo(group);
-      }
-    if (layers.routes)
-      for (const m of s.missions.filter(openMission)) {
-        if (m.alternative)
-          L.polyline(m.alternative.path.map(pt), {
-            color: "#c2a9ff",
-            weight: 2.5,
-            dashArray: "6 6",
-            opacity: 0.8,
-          })
-            .bindTooltip("Alternative · " + m.alternative.km + " km")
-            .addTo(group);
-        if (m.status !== "Held") {
-          L.polyline(m.route.path.map(pt), {
-            color: "#0a231e",
-            weight: 7,
-            opacity: 0.85,
-          }).addTo(group);
-          L.polyline(m.route.path.map(pt), {
-            color: "#58ecaa",
-            weight: 3.6,
-            opacity: 1,
-          })
-            .bindTooltip(
-              m.id +
-                " · " +
-                m.status +
-                " · " +
-                Math.floor(m.progress * 100) +
-                "% · " +
-                m.route.km +
-                " km estimated",
-            )
-            .addTo(group);
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [menu]);
+
+  useEffect(() => {
+    if (!expanded || !panel.current) return;
+    // Keep keyboard navigation inside the expanded map view and restore
+    // previously interactive neighbours on close.
+    const hidden: HTMLElement[] = [];
+    let child: HTMLElement | null = panel.current;
+    while (child?.parentElement && child !== document.body) {
+      for (const sibling of child.parentElement.children) {
+        if (
+          sibling instanceof HTMLElement &&
+          sibling !== child &&
+          !sibling.inert
+        ) {
+          sibling.inert = true;
+          hidden.push(sibling);
         }
       }
-    if (layers.facilities) {
-      s.suppliers.forEach((w) =>
-        marker(pt(w.node), "depot", Warehouse, w.name),
-      );
-      s.camps.forEach((c) =>
-        marker(pt(c.node), "camp", Tent, c.name + " camp · " + c.priority),
-      );
+      child = child.parentElement;
     }
-    if (layers.vehicles)
-      for (const [index, v] of s.vehicles.entries()) {
-        const m = s.missions.find((m) => m.vehicle === v.id && openMission(m));
-        const p = m?.position ?? pt(v.node);
-        marker(
-          p,
-          v.broken ? "danger" : "vehicle",
-          Truck,
-          v.id + " · " + (v.broken ? "Breakdown" : (m?.status ?? "Available")),
-          m?.status === "En route" ? [9, 9] : index >= 5 ? [24, 32] : [-7, 26],
-        );
+    const escape = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !menu) setExpanded(false);
+    };
+    document.addEventListener("keydown", escape);
+    return () => {
+      hidden.forEach((element) => {
+        element.inert = false;
+      });
+      document.removeEventListener("keydown", escape);
+      panel.current
+        ?.querySelector<HTMLButtonElement>(".panel-tools button")
+        ?.focus();
+    };
+  }, [expanded, menu]);
+
+  function toggleMap() {
+    setExpanded((current) => !current);
+  }
+
+  useEffect(() => {
+    if (!ready || !groups.current || !map.current) return;
+    // The snapshot version changes only on writes. Position and ETA advance
+    // independently on read-only polls.
+    const drawKey = [
+      s.version,
+      layers.network,
+      layers.hazards,
+      layers.routes,
+    ].join("|");
+    if (lastDraw.current !== drawKey) {
+      drawNetwork(groups.current.roads, s, layers.network, layers.hazards);
+      progressLines.current = drawRoutes(
+        groups.current.routes,
+        s,
+        layers.routes,
+      );
+      lastDraw.current = drawKey;
+    }
+    for (const m of s.missions) {
+      if (m.status === "En route") {
+        const label = document.createElement("span");
+        label.textContent = `${m.id} · ${m.status} · ${m.route.km} km estimated · ${Math.floor(m.progress * 100)}% travelled`;
+        progressLines.current.get(m.id)?.setTooltipContent(label);
       }
-  }, [s, layers]);
+    }
+    syncMarkers(
+      map.current,
+      markers.current,
+      s,
+      layers.facilities,
+      layers.vehicles,
+    );
+  }, [ready, s, layers]);
+
+  const blocked = s.edges.filter((e) => e.blocked).length;
+  const openRoutes = s.missions.filter(openMission).length;
+
   return (
-    <section className={"panel map-card " + (wide ? "expanded" : "")}>
+    <section
+      ref={panel}
+      role={expanded ? "dialog" : undefined}
+      aria-modal={expanded || undefined}
+      aria-label="Operations map"
+      className={"panel map-panel " + (expanded ? "expanded" : "")}
+    >
       <header className="panel-head">
         <div className="panel-title">
-          <LocateFixed size={18} />
+          <LocateFixed size={16} />
           <h2>Operations map</h2>
-        </div>
-        <div className="map-tools">
-          <span className="live">
-            <i />
-            Live view
+          <span className="soft-count">
+            {openRoutes} route{openRoutes === 1 ? "" : "s"}
           </span>
+        </div>
+        <div className="panel-tools">
+          <span className="chip sim">Simulated</span>
           <button
+            type="button"
             className="icon"
-            aria-label={wide ? "Close expanded map" : "Expand map"}
-            onClick={() => setWide(!wide)}
+            aria-label={expanded ? "Close expanded map" : "Expand map"}
+            aria-expanded={expanded}
+            title={expanded ? "Close expanded map" : "Expand map"}
+            onClick={toggleMap}
           >
-            {wide ? <Shrink size={16} /> : <Expand size={16} />}
+            {expanded ? <Shrink size={15} /> : <Expand size={15} />}
           </button>
         </div>
       </header>
       <div className="map-stage">
-        <div ref={host} className="leaf-map" />
-        <div className="map-tag">
-          <MapPin size={13} /> Hyderabad, IN
-        </div>
-        <div className="map-controls">
-          <button title="Zoom in" onClick={() => map.current?.zoomIn()}>
-            <Plus />
-          </button>
-          <button title="Zoom out" onClick={() => map.current?.zoomOut()}>
-            <Minus />
-          </button>
-          <button title="Fit exercise area" onClick={fit}>
-            <Scan />
-          </button>
-          <button
-            title="Map layers"
-            aria-expanded={menu}
-            onClick={() => setMenu(!menu)}
-          >
-            <Layers3 />
-          </button>
+        <svg
+          aria-hidden="true"
+          width="0"
+          height="0"
+          style={{ position: "absolute" }}
+        >
+          <defs>
+            <symbol id="map-depot" viewBox="0 0 24 24">
+              <Warehouse />
+            </symbol>
+            <symbol id="map-camp" viewBox="0 0 24 24">
+              <Tent />
+            </symbol>
+            <symbol id="map-vehicle" viewBox="0 0 24 24">
+              <Truck />
+            </symbol>
+            <symbol id="map-danger" viewBox="0 0 24 24">
+              <TriangleAlert />
+            </symbol>
+          </defs>
+        </svg>
+        <div
+          ref={host}
+          className="leaf-map"
+          role="region"
+          aria-label="Hyderabad exercise map"
+        />
+        <div className="map-top">
+          <div className="map-chips">
+            <span className="map-chip">
+              <MapPin size={12} /> Hyderabad, IN
+            </span>
+            <span className="map-chip live">
+              <i /> Live view
+            </span>
+            {blocked > 0 && (
+              <span className="map-chip warn">
+                <TriangleAlert size={12} /> {blocked} closed
+              </span>
+            )}
+          </div>
+          <div className="map-tools">
+            <button
+              type="button"
+              className="map-tool"
+              aria-label="Zoom in"
+              title="Zoom in"
+              onClick={() => map.current?.zoomIn()}
+            >
+              <Plus size={15} />
+            </button>
+            <button
+              type="button"
+              className="map-tool"
+              aria-label="Zoom out"
+              title="Zoom out"
+              onClick={() => map.current?.zoomOut()}
+            >
+              <Minus size={15} />
+            </button>
+            <button
+              type="button"
+              className="map-tool"
+              aria-label="Fit exercise area"
+              title="Fit exercise area"
+              onClick={fit}
+            >
+              <Scan size={15} />
+            </button>
+            <button
+              ref={layerButtonRef}
+              type="button"
+              className={"map-tool " + (menu ? "active" : "")}
+              aria-label="Map layers"
+              title="Map layers"
+              aria-expanded={menu}
+              onClick={() => setMenu(!menu)}
+            >
+              <Layers3 size={15} />
+            </button>
+          </div>
         </div>
         {menu && (
-          <div className="layer-menu">
-            {Object.entries(layers).map(([key, v]) => (
+          <div
+            ref={layerMenuRef}
+            className="layer-menu"
+            role="group"
+            aria-label="Map layers"
+          >
+            <b>Layers</b>
+            {Object.entries(layers).map(([key, value]) => (
               <label key={key}>
                 <input
                   type="checkbox"
-                  checked={v}
-                  onChange={() => setLayers({ ...layers, [key]: !v })}
+                  checked={value}
+                  onChange={() => setLayers({ ...layers, [key]: !value })}
                 />
                 {key}
               </label>
             ))}
           </div>
         )}
+        <span className="map-scale">
+          <Radio size={10} /> Estimated routes · graph waypoints
+        </span>
         <span
           className="map-weather"
           title={
             s.weather.time
-              ? "Current weather · " + s.weather.time + " IST"
+              ? "Open-Meteo current conditions · " + s.weather.time + " IST"
               : "Weather service unavailable"
           }
         >
-          <CloudRain size={12} />
+          <CloudRain size={11} />
           {s.weather.source === "Open-Meteo"
             ? s.weather.temp + " °C · Open-Meteo"
             : "Weather offline"}
         </span>
-        <span className="map-caption">
-          <Radio size={11} /> Estimated routes
-        </span>
       </div>
       <div className="legend">
         <span>
-          <i className="square mint" />
-          Supplier
+          <i className="square blue" /> Supplier
         </span>
         <span>
-          <i className="square blue" />
-          Relief camp
+          <i className="square mint" /> Relief camp
         </span>
         <span>
-          <i className="square amber" />
-          Vehicle
+          <i className="square amber" /> Vehicle
         </span>
         <span>
-          <i className="line mint" />
-          Mission route
+          <i className="mint" /> Mission route
         </span>
         <span>
-          <i className="line purple" />
-          Alternate
+          <i className="dash" /> Alternate
         </span>
         <span>
-          <i className="line red" />
-          Closure
+          <i className="dash-red" /> Closure
+        </span>
+        <span>
+          <i className="square red" /> Flood zone
         </span>
       </div>
     </section>

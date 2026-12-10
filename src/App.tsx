@@ -1,11 +1,4 @@
-import {
-  Suspense,
-  lazy,
-  useCallback,
-  useEffect,
-  useRef,
-  useState,
-} from "react";
+import { Suspense, lazy, useEffect, useRef, useState } from "react";
 import {
   Activity,
   BarChart3,
@@ -15,11 +8,11 @@ import {
   ChevronRight,
   CloudRain,
   FlaskConical,
+  GitBranch,
   LayoutDashboard,
   Loader2,
   Menu,
   PackageCheck,
-  PanelLeft,
   RefreshCcw,
   RotateCcw,
   Route,
@@ -31,11 +24,14 @@ import {
   Zap,
 } from "lucide-react";
 import type { State } from "./types";
-import { Feed, Fleet, Missions, stats, Supply } from "./panels";
-import type { Run } from "./panels";
+import { AgentRoster, Feed, Fleet, Missions, Supply } from "./panels";
+import type { Run } from "./types";
+import { stats } from "./metrics";
+import { useSimulation } from "./useSimulation";
 import OpsMap from "./Map";
 import { Badge, Button, num, time } from "./ui";
 const Analytics = lazy(() => import("./Analytics"));
+
 const pages = [
   ["Command centre", LayoutDashboard],
   ["Supply network", Boxes],
@@ -43,20 +39,36 @@ const pages = [
   ["Agent activity", BrainCircuit],
   ["Analytics", BarChart3],
 ] as const;
+
 const descriptions = [
   "Live coordination of relief operations across Hyderabad.",
-  "Manage supplier stock, camp demand and reserved relief supplies.",
-  "Track vehicle positions, cargo capacity and dispatch assignments.",
-  "Inspect agent inputs, tool results and coordination decisions.",
-  "Monitor resource fulfilment and mission performance across the exercise.",
+  "Supplier stock, camp demand and reserved relief supplies.",
+  "Vehicle positions, cargo capacity and dispatch assignments.",
+  "Recorded tool calls, inputs and decisions from all five agents.",
+  "Fulfilment, fleet usage and mission performance for this exercise.",
 ];
+
 const incidents = [
-  ["Road closure", Route, "Block a road and recalculate affected routes."],
-  ["Flooding", Waves, "Increase the hazard penalty on a road."],
-  ["Vehicle breakdown", Truck, "Hold a vehicle and its assigned cargo."],
+  ["Road closure", Route, "Close a road segment and replan affected missions."],
+  ["Flooding", Waves, "Add hazard weight to a road, so routes avoid it."],
+  ["Vehicle breakdown", Truck, "Hold a vehicle and the cargo it carries."],
   ["Supply shortage", Boxes, "Remove half of one unreserved stock category."],
   ["Demand surge", Users, "Add 100 water packs to a camp request."],
 ] as const;
+
+function Clock() {
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => {
+    const id = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(id);
+  }, []);
+  return (
+    <span className="clock">
+      {time(now)} <em>IST</em>
+    </span>
+  );
+}
+
 function IncidentForm({
   s,
   run,
@@ -68,31 +80,61 @@ function IncidentForm({
   close: () => void;
   busy: boolean;
 }) {
-  const [kind, setKind] = useState("Road closure"),
-    [target, setTarget] = useState("");
-  const options =
+  const [kind, setKind] = useState("Road closure");
+  const [target, setTarget] = useState("");
+  const options: [string, string][] =
     kind === "Flooding" || kind === "Road closure"
       ? s.edges
           .filter((e) => !e.blocked)
-          .map((e) => [e.id, s.nodes[e.a].name + " – " + s.nodes[e.b].name])
+          .map((e) => [
+            e.id,
+            s.nodes[e.a].name +
+              " – " +
+              s.nodes[e.b].name +
+              (e.hazard ? " · flood penalty " + e.hazard : ""),
+          ])
       : kind === "Vehicle breakdown"
-        ? s.vehicles.filter((v) => !v.broken).map((v) => [v.id, v.id])
+        ? s.vehicles
+            .filter((v) => !v.broken)
+            .map((v) => {
+              const m = s.missions.find(
+                (m) => m.vehicle === v.id && m.status === "En route",
+              );
+              return [v.id, v.id + " · " + v.kind + (m ? " · " + m.id : "")];
+            })
         : kind === "Supply shortage"
           ? s.suppliers.map((w) => [w.id, w.name])
-          : s.camps.map((c) => [c.id, c.name]);
+          : s.camps.map((c) => [c.id, c.name + " · " + c.priority]);
+  const moving = s.missions.find((m) => m.status === "En route");
+  const hint =
+    kind === "Road closure" || kind === "Flooding"
+      ? target
+        ? "The selected segment changes, then every mission that uses it is replanned from its last reached waypoint."
+        : moving
+          ? "The next segment of " +
+            moving.id +
+            " changes, then the route is recalculated from the last reached waypoint."
+          : "The next proposed segment or first open segment changes. Missions that use it will be replanned."
+      : kind === "Vehicle breakdown"
+        ? "The vehicle stops where it is. Its cargo stays reserved until a repair completes."
+        : kind === "Supply shortage"
+          ? "Only unreserved stock is removed, so active reservations stay valid."
+          : "The camp demand register increases, and coordination looks for extra supply.";
   return (
     <>
-      <div className="incident-choices">
+      <div className="incident-grid">
         {incidents.map(([label, Icon, desc]) => (
           <button
             key={label}
-            className={kind === label ? "chosen" : ""}
+            type="button"
+            aria-pressed={kind === label}
+            className={"incident-option" + (kind === label ? " chosen" : "")}
             onClick={() => {
               setKind(label);
               setTarget("");
             }}
           >
-            <Icon size={18} />
+            <Icon size={17} />
             <div>
               <b>{label}</b>
               <small>{desc}</small>
@@ -101,8 +143,8 @@ function IncidentForm({
           </button>
         ))}
       </div>
-      <label className="target">
-        Affected target
+      <label className="target-field">
+        <span>Affected target</span>
         <select value={target} onChange={(e) => setTarget(e.target.value)}>
           <option value="">Automatic exercise target</option>
           {options.map(([id, name]) => (
@@ -112,8 +154,13 @@ function IncidentForm({
           ))}
         </select>
       </label>
+      <p className="target-hint">
+        <TriangleAlert size={13} /> {hint}
+      </p>
       <div className="modal-actions">
-        <Button onClick={close}>Cancel</Button>
+        <Button onClick={close} variant="ghost">
+          Cancel
+        </Button>
         <Button
           variant="amber"
           disabled={busy}
@@ -121,13 +168,14 @@ function IncidentForm({
             if (await run("incident", { incident: kind, target })) close();
           }}
         >
-          <Zap size={15} />
+          <Zap size={14} />
           Trigger incident
         </Button>
       </div>
     </>
   );
 }
+
 function Modal({
   title,
   children,
@@ -146,6 +194,7 @@ function Modal({
   return (
     <dialog
       ref={d}
+      aria-label={title}
       onCancel={(e) => {
         e.preventDefault();
         close();
@@ -156,16 +205,27 @@ function Modal({
     >
       <div className="modal-inner">
         <header className="panel-head">
-          <h2>{title}</h2>
-          <button className="icon" aria-label="Close dialog" onClick={close}>
-            <X size={18} />
-          </button>
+          <div className="panel-title">
+            <Zap size={17} />
+            <h2>{title}</h2>
+          </div>
+          <div className="panel-tools">
+            <button
+              type="button"
+              className="icon"
+              aria-label="Close dialog"
+              onClick={close}
+            >
+              <X size={17} />
+            </button>
+          </div>
         </header>
         {children}
       </div>
     </dialog>
   );
 }
+
 function Dashboard({
   s,
   run,
@@ -179,96 +239,124 @@ function Dashboard({
   go: () => void;
   alerts: () => void;
 }) {
-  const a = stats(s),
-    cards = [
-      {
-        name: "Affected residents",
-        value: num(s.camps.reduce((n, c) => n + c.residents, 0)),
-        note: s.camps.length + " relief camps",
-        Icon: Users,
-        color: "purple",
-      },
-      {
-        name: "Resource demand",
-        value: num(a.demand - a.delivered),
-        note: "Outstanding packs",
-        Icon: Boxes,
-        color: "amber",
-      },
-      {
-        name: "Deliveries",
-        value: num(a.completed),
-        note:
-          s.missions.filter((m) => m.status === "En route").length +
-          " missions en route",
-        Icon: PackageCheck,
-        color: "blue",
-      },
-      {
-        name: "Available vehicles",
-        value: a.available,
-        denom: " / " + s.vehicles.length,
-        note: "Ready for assignment",
-        Icon: Truck,
-        color: "mint",
-      },
-      {
-        name: "Demand fulfilment",
-        value: a.fulfil + "%",
-        note: num(a.delivered) + " packs delivered",
-        Icon: Activity,
-        color: "cyan",
-      },
-    ];
+  const a = stats(s);
+  const residents = s.camps.reduce((n, c) => n + c.residents, 0);
+  const enRoute = s.missions.filter((m) => m.status === "En route").length;
+  const { assigned, broken } = a;
+  const cards = [
+    {
+      name: "Affected residents",
+      value: num(residents),
+      note: s.camps.length + " relief camps",
+      Icon: Users,
+      tone: "t-info",
+    },
+    {
+      name: "Outstanding packs",
+      value: num(a.demand - a.delivered),
+      note: num(a.demand) + " packs requested",
+      Icon: Boxes,
+      tone: "t-warn",
+    },
+    {
+      name: "Deliveries",
+      value: num(a.completed),
+      note: enRoute + " mission" + (enRoute === 1 ? "" : "s") + " en route",
+      Icon: PackageCheck,
+      tone: "t-teal",
+    },
+    {
+      name: "Fleet ready",
+      value: a.available,
+      denom: " / " + s.vehicles.length,
+      note: assigned + " assigned · " + broken + " unavailable",
+      Icon: Truck,
+      tone: "t-ok",
+    },
+    {
+      name: "Demand fulfilment",
+      value: a.fulfil + "%",
+      note: num(a.delivered) + " packs received",
+      Icon: Activity,
+      tone: "t-teal",
+    },
+    {
+      name: "Route revisions",
+      value: num(s.replans),
+      note: "Replanning events recorded",
+      Icon: GitBranch,
+      tone: "t-violet",
+    },
+  ];
   const latest = s.incidents.at(-1);
   return (
     <div className="page-stack">
       <div className="kpis">
-        {cards.map(({ name, value, note, Icon, color, denom }) => (
-          <div className="kpi" key={name}>
-            <div className="kpi-label">
-              <Icon size={16} className={color} />
-              <span>{name}</span>
+        {cards.map(({ name, value, note, Icon, tone, denom }) => (
+          <div className={"kpi " + tone} key={name}>
+            <div className="kpi-head">
+              <Icon size={15} />
+              <span className="kpi-label">{name}</span>
             </div>
-            <b>
+            <div className="kpi-value">
               {value}
-              <em>{denom}</em>
-            </b>
-            <small>{note}</small>
+              {denom && <em>{denom}</em>}
+            </div>
+            <div className="kpi-foot">{note}</div>
           </div>
         ))}
       </div>
-      <div className="dashboard-grid">
+
+      <div className="ops-grid">
         <OpsMap s={s} />
-        <Feed events={s.events} onView={go} />
+        <div className="side-stack">
+          <section className="alert-card">
+            <div className="alert-head">
+              <TriangleAlert size={14} />
+              Priority alert
+              <Badge tone="red">Exercise</Badge>
+            </div>
+            <div className="alert-body">
+              <div>
+                <b>{latest?.detail ?? "No active incidents"}</b>
+                <p>
+                  {latest
+                    ? latest.type +
+                      " · reported " +
+                      time(latest.at) +
+                      " IST · simulated report"
+                    : "The exercise has no incidents recorded."}
+                </p>
+              </div>
+            </div>
+            <div className="alert-actions">
+              <Button size="sm" variant="ghost" onClick={alerts}>
+                Incident log <ChevronRight size={12} />
+              </Button>
+              <span className="weather">
+                <CloudRain size={13} />
+                {s.weather.source === "Open-Meteo"
+                  ? s.weather.temp +
+                    " °C · " +
+                    s.weather.rain +
+                    " mm · " +
+                    s.weather.wind +
+                    " km/h · " +
+                    (s.weather.time?.replace("T", " ") ?? "") +
+                    " IST"
+                  : "Weather source offline"}
+              </span>
+            </div>
+          </section>
+          <Feed events={s.events} onView={go} />
+        </div>
       </div>
-      <div className="notice">
-        <span className="alert-icon">
-          <TriangleAlert size={17} />
-        </span>
-        <strong>Priority alert</strong>
-        <span>{latest?.detail ?? "No active incidents"}</span>
-        <button onClick={alerts}>
-          Incident log <ChevronRight size={14} />
-        </button>
-      </div>
+
       <Missions {...{ s, run, busy }} />
-      <div className="weather-strip">
-        <CloudRain size={17} />
-        <b>Weather intelligence</b>
-        {s.weather.source === "Open-Meteo" ? (
-          <span>
-            Open-Meteo · {s.weather.temp} °C · {s.weather.rain} mm precipitation
-            · {s.weather.wind} km/h wind · {s.weather.time?.replace("T", " ")}{" "}
-            IST
-          </span>
-        ) : (
-          <span>Open-Meteo unavailable · Simulated hazard reports in use</span>
-        )}
-      </div>
     </div>
   );
 }
+
 export default function App() {
   const pageFromHash = () =>
     Math.max(
@@ -279,218 +367,224 @@ export default function App() {
           window.location.hash.slice(1),
       ),
     );
-  const [page, setPage] = useState(pageFromHash),
-    [s, setS] = useState<State | null>(null),
-    [busy, setBusy] = useState(false),
-    [error, setError] = useState(""),
-    [notice, setNotice] = useState(""),
-    [modal, setModal] = useState(""),
-    [mobile, setMobile] = useState(false),
-    [now, setNow] = useState(Date.now());
-  const lock = useRef(false),
-    seq = useRef(0);
-  const read = useCallback(async () => {
-    if (lock.current) return;
-    const tag = ++seq.current;
-    try {
-      const r = await fetch("/api", { cache: "no-store" });
-      const data = await r.json();
-      if (!r.ok) throw Error(data.error || "Cannot load simulation.");
-      if (tag === seq.current) {
-        setS(data);
-        setError("");
-      }
-    } catch (e) {
-      if (tag === seq.current)
-        setError(e instanceof Error ? e.message : "Connection lost.");
-    }
-  }, []);
+  const [page, setPage] = useState(pageFromHash);
+  const [modal, setModal] = useState("");
+  const [mobile, setMobile] = useState(false);
+  const menuButton = useRef<HTMLButtonElement>(null);
+  const rail = useRef<HTMLElement>(null);
+  const { s, busy, error, notice, read, run } = useSimulation();
   useEffect(() => {
-    read();
-    const id = setInterval(() => setNow(Date.now()), 1000);
     const sync = () => setPage(pageFromHash());
     window.addEventListener("hashchange", sync);
-    return () => {
-      clearInterval(id);
-      window.removeEventListener("hashchange", sync);
+    return () => window.removeEventListener("hashchange", sync);
+  }, []);
+  useEffect(() => {
+    if (!mobile) return;
+    const focusFrame = requestAnimationFrame(() => {
+      rail.current?.querySelector<HTMLButtonElement>(".nav-item.selected")?.focus();
+    });
+    const media = window.matchMedia("(max-width: 960px)");
+    const close = () => setMobile(false);
+    const escape = (e: KeyboardEvent) => {
+      if (e.key === "Escape") close();
     };
-  }, [read]);
-  const moving = !!s?.missions.some((m) => m.status === "En route");
-  useEffect(() => {
-    const id = setInterval(
-      () => {
-        if (!document.hidden) read();
-      },
-      moving ? 3000 : 30000,
-    );
-    return () => clearInterval(id);
-  }, [moving, read]);
-  useEffect(() => {
-    if (!notice) return;
-    const id = setTimeout(() => setNotice(""), 4200);
-    return () => clearTimeout(id);
-  }, [notice]);
+    media.addEventListener("change", close);
+    window.addEventListener("keydown", escape);
+    return () => {
+      cancelAnimationFrame(focusFrame);
+      media.removeEventListener("change", close);
+      window.removeEventListener("keydown", escape);
+      menuButton.current?.focus();
+    };
+  }, [mobile]);
+
   const go = (p: number) => {
     window.location.hash = pages[p][0].toLowerCase().replaceAll(" ", "-");
     setPage(p);
     setMobile(false);
   };
-  const run: Run = async (type, data = {}) => {
-    if (!s || lock.current) return false;
-    lock.current = true;
-    seq.current++;
-    setBusy(true);
-    setError("");
-    try {
-      const r = await fetch("/api", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ type, ...data, version: s.version }),
-      });
-      const result = await r.json();
-      if (!r.ok) throw Error(result.error || "Request failed.");
-      setS(result);
-      setNotice(
-        (
-          {
-            approve: "Dispatch approved",
-            reset: "Exercise reset",
-            incident: "Incident applied · agents reviewed the plan",
-            coordinate: "Coordination complete",
-            repair: "Vehicle repaired",
-            restock: "Inventory updated",
-            cancel: "Reservation released",
-          } as Record<string, string>
-        )[type],
-      );
-      return true;
-    } catch (e) {
-      const message = e instanceof Error ? e.message : "Update failed.";
-      lock.current = false;
-      await read();
-      setError(message);
-      return false;
-    } finally {
-      lock.current = false;
-      setBusy(false);
-    }
-  };
+
   const nav = (i: number) => {
     const [name, Icon] = pages[i];
     return (
       <button
         key={name}
+        type="button"
         aria-current={page === i ? "page" : undefined}
         className={"nav-item " + (page === i ? "selected" : "")}
         onClick={() => go(i)}
       >
-        <Icon size={17} />
+        <Icon size={16} />
         {name}
       </button>
     );
   };
+
   const close = () => {
     if (!busy) setModal("");
   };
+
   return (
     <div className="shell">
+      <a
+        href="#main-content"
+        className="skip-link"
+        inert={mobile}
+        onClick={(e) => {
+          e.preventDefault();
+          document.getElementById("main-content")?.focus();
+        }}
+      >
+        Skip to main content
+      </a>
       {mobile && (
         <button
+          type="button"
           aria-label="Close navigation"
           className="scrim"
           onClick={() => setMobile(false)}
         />
       )}
-      <aside className={mobile ? "sidebar show" : "sidebar"}>
+      <aside
+        ref={rail}
+        id="operator-navigation"
+        className={mobile ? "rail show" : "rail"}
+      >
         <div className="brand">
           <img src="/sentinal.svg" alt="" />
-          <strong>
-            Sentinal<span>.</span>
-          </strong>
+          <div>
+            <strong>
+              Sentinal<span>.</span>
+            </strong>
+            <small>Relief coordination</small>
+          </div>
+          {mobile && (
+            <button
+              type="button"
+              className="icon rail-close"
+              aria-label="Close navigation"
+              onClick={() => setMobile(false)}
+            >
+              <X size={16} />
+            </button>
+          )}
         </div>
-        <div className="nav-body">
+        <nav className="nav-body" aria-label="Operations">
           <div className="nav-group">Operations</div>
           {[0, 1, 2].map(nav)}
           <div className="nav-group">Intelligence</div>
           {[3, 4].map(nav)}
-        </div>
-        <div className="side-bottom">
-          <div className="scenario-box">
+        </nav>
+        <div className="rail-foot">
+          <div className="scenario">
             <span className="scenario-icon">
-              <Waves size={17} />
+              <Waves size={16} />
             </span>
             <div>
               <small>Active scenario</small>
               <b>Hyderabad floods</b>
             </div>
           </div>
-          <button disabled={busy || !s} onClick={() => run("reset")}>
-            <RotateCcw size={15} />
+          <button
+            type="button"
+            className="rail-reset"
+            disabled={busy || !s}
+            onClick={() => run("reset")}
+          >
+            <RotateCcw size={14} />
             Reset demo
           </button>
+          <div className="rail-meta">
+            <span>{s?.mode ?? "…"}</span>
+            <span>{s ? "v" + s.version.slice(0, 6) : "—"}</span>
+          </div>
         </div>
       </aside>
-      <div className="workspace">
-        <header className="top">
+
+      <div className="workspace" inert={mobile}>
+        <header className="topbar">
           <button
-            className="mobile-toggle icon"
+            type="button"
+            className="mobile-toggle btn-icon"
+            ref={menuButton}
             aria-label="Open navigation"
+            aria-controls="operator-navigation"
+            aria-expanded={mobile}
             onClick={() => setMobile(true)}
           >
-            <Menu size={19} />
+            <Menu size={18} />
           </button>
           <div className="crumb">
-            <PanelLeft size={14} />
-            <span>Workspace</span>
-            <ChevronRight size={12} />
+            <span>Exercise</span>
+            <ChevronRight size={11} />
+            <span>Hyderabad floods</span>
+            <ChevronRight size={11} />
             <b>{pages[page][0]}</b>
           </div>
-          <div className="top-right">
-            <span className={"online " + (!s || error ? "offline" : "")}>
+          <div className="top-meta">
+            <span className={"status-chip " + (!s || error ? "offline" : "")}>
               <i />
-              {!s ? "Connecting" : error ? "Check status" : "System online"}
+              {!s ? "Connecting" : error ? "State stale" : "Simulation live"}
             </span>
-            <span className="clock">
-              {time(now)} <em>IST</em>
-            </span>
-            <span className="avatar" title="Exercise operator">
-              OP
+            <Clock />
+            <span className="operator" title="Exercise operator">
+              <span>OP</span>
+              <div>
+                <b>Duty operator</b>
+                <small>Exercise control</small>
+              </div>
             </span>
           </div>
         </header>
-        <main>
-          <div className="heading">
+
+        <main id="main-content" tabIndex={-1}>
+          <div className="page-head">
             <div>
-              <div className="location">
+              <div className="eyebrow">
                 <span className="pulse-mark" />
                 Hyderabad operations
                 <span className="exercise-label">Simulation</span>
               </div>
               <h1>{pages[page][0]}</h1>
-              <p>{descriptions[page]}</p>
+              <p className="lede">{descriptions[page]}</p>
             </div>
-            <Button
-              variant="amber"
-              disabled={busy || !s}
-              onClick={() => setModal("Simulate incident")}
-            >
-              <Zap size={16} />
-              Simulate incident
-            </Button>
+            <div className="head-actions">
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={busy || !s}
+                onClick={() => run("reset")}
+              >
+                <RotateCcw size={13} />
+                Reset
+              </Button>
+              <Button
+                variant="amber"
+                size="sm"
+                disabled={busy || !s}
+                onClick={() => setModal("Simulate incident")}
+              >
+                <Zap size={14} />
+                Simulate incident
+              </Button>
+            </div>
           </div>
+
           {error && (
-            <div role="alert" className="error">
+            <div role="alert" className="error-bar">
+              <TriangleAlert size={15} />
               {error}
-              <Button onClick={() => read()}>
-                <RefreshCcw size={14} />
+              <Button size="sm" variant="ghost" onClick={() => read()}>
+                <RefreshCcw size={13} />
                 Retry
               </Button>
             </div>
           )}
+
           {!s ? (
             <div className="panel loading">
-              <Loader2 className="spin" />
-              Loading exercise state…
+              <Loader2 className="spin" size={15} />
+              Loading exercise state
             </div>
           ) : (
             <>
@@ -505,36 +599,43 @@ export default function App() {
               ) : page === 2 ? (
                 <Fleet {...{ s, run, busy }} />
               ) : page === 3 ? (
-                <Feed events={s.events} full />
+                <div className="page-stack">
+                  <AgentRoster events={s.events} />
+                  <Feed events={s.events} full mode={s.mode} />
+                </div>
               ) : (
                 <Suspense
                   fallback={
-                    <div className="panel loading">Loading analytics…</div>
+                    <div className="panel loading">Loading analytics</div>
                   }
                 >
                   <Analytics s={s} />
                 </Suspense>
               )}
-              <footer>
+              <footer className="legal">
                 <span>
-                  <FlaskConical size={13} />
-                  Simulated exercise <i /> {s.mode} coordination
+                  <FlaskConical size={12} />
+                  Simulated exercise
                 </span>
-                <span>Estimated routes · For demonstration only</span>
+                <span>{s.mode} coordination</span>
+                <span>
+                  Estimated routes · not verified for real emergencies
+                </span>
               </footer>
             </>
           )}
         </main>
       </div>
+
       {modal && s && (
         <Modal title={modal} close={close}>
           {modal === "Simulate incident" ? (
             <IncidentForm {...{ s, run, close, busy }} />
           ) : (
-            <div className="incident-log">
+            <div className="log-list">
               {[...s.incidents].reverse().map((i) => (
-                <div key={i.id}>
-                  <TriangleAlert size={16} />
+                <div className="log-item" key={i.id}>
+                  <TriangleAlert size={15} />
                   <p>
                     <b>{i.type}</b>
                     <span>{i.detail}</span>
@@ -544,13 +645,18 @@ export default function App() {
               ))}
             </div>
           )}
-          {error && <p className="error">{error}</p>}
+          {error && (
+            <p role="alert" className="error-bar">
+              {error}
+            </p>
+          )}
         </Modal>
       )}
+
       {(busy || notice) && (
         <div className="toast" role="status">
-          {busy ? <Loader2 size={16} className="spin" /> : <Check size={16} />}{" "}
-          {busy ? "Processing simulation update…" : notice}
+          {busy ? <Loader2 size={15} className="spin" /> : <Check size={15} />}
+          {busy ? "Processing simulation update" : notice}
         </div>
       )}
     </div>

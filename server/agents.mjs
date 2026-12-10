@@ -14,42 +14,20 @@ import {
   tracker,
 } from "./domain.mjs";
 import { categories } from "./seed.mjs";
-let weatherCache = null;
-export async function weatherTool() {
-  if (
-    weatherCache &&
-    Date.now() - weatherCache.checked <
-      (weatherCache.value.source === "Open-Meteo" ? 900000 : 60000)
-  )
-    return weatherCache.value;
-  let value;
-  try {
-    const res = await fetch(
-      "https://api.open-meteo.com/v1/forecast?latitude=17.385&longitude=78.4867&current=temperature_2m,precipitation,wind_speed_10m&timezone=Asia%2FKolkata",
-      { signal: AbortSignal.timeout(4000) },
-    );
-    if (!res.ok) throw Error();
-    const { current: c } = await res.json();
-    if (
-      !c ||
-      ![c.temperature_2m, c.precipitation, c.wind_speed_10m].every(
-        Number.isFinite,
-      )
-    )
-      throw Error();
-    value = {
-      source: "Open-Meteo",
-      temp: c.temperature_2m,
-      rain: c.precipitation,
-      wind: c.wind_speed_10m,
-      time: c.time,
-    };
-  } catch {
-    value = { source: "Unavailable" };
-  }
-  weatherCache = { checked: Date.now(), value };
-  return value;
+import { weatherTool } from "./weather.mjs";
+export { weatherTool } from "./weather.mjs";
+
+// Limit paid requests in one warm process. Validated local ranking remains
+// available during bursts, including requests that later lose a version race.
+const modelRequests = [];
+function allowModelRequest(now) {
+  while (modelRequests.length && now - modelRequests[0] >= 60_000)
+    modelRequests.shift();
+  if (modelRequests.length >= 8) return false;
+  modelRequests.push(now);
+  return true;
 }
+
 export async function chooseOffer(s, offers) {
   const first = offers[0],
     pool = offers.filter((o) => o.rank === first.rank).slice(0, 12);
@@ -58,6 +36,13 @@ export async function chooseOffer(s, offers) {
       offer: first,
       mode: "Deterministic",
       reason: "Highest camp priority, then most packs per weighted kilometre.",
+    };
+  if (!allowModelRequest(Date.now()))
+    return {
+      offer: first,
+      mode: "Deterministic",
+      reason:
+        "Model request budget reached. Ranked validated allocations locally.",
     };
   try {
     const model = process.env.GEMINI_MODEL || "gemini-3.5-flash";
@@ -120,15 +105,17 @@ export async function chooseOffer(s, offers) {
     );
     if (!res.ok) throw Error();
     const data = await res.json(),
-      decision = JSON.parse(
-        data.candidates[0].content.parts
-          .filter((p) => !p.thought)
-          .map((p) => p.text)
-          .join(""),
-      );
-    const offer = pool.find((o) => o.key === decision.key);
+      text = data?.candidates?.[0]?.content?.parts
+        ?.filter((p) => !p.thought && typeof p.text === "string")
+        .map((p) => p.text)
+        .join(""),
+      decision = text ? JSON.parse(text) : null;
+    const offer = decision
+      ? pool.find((o) => o.key === decision.key)
+      : undefined;
     if (
       !offer ||
+      !decision ||
       !["urgent demand", "shipment size", "route cost"].includes(
         decision.factor,
       )
@@ -152,7 +139,8 @@ export async function chooseOffer(s, offers) {
   }
 }
 export async function assessWeather(s, trigger, weather = weatherTool) {
-  s.weather = { ...(await weather()), checked: Date.now() };
+  const reading = await weather();
+  s.weather = { ...reading, checked: reading.checked ?? Date.now() };
   const risky = s.edges.filter((e) => e.hazard > 0 && !e.blocked).length;
   log(
     s,
@@ -163,13 +151,34 @@ export async function assessWeather(s, trigger, weather = weatherTool) {
       ? s.weather.temp + " °C from Open-Meteo. "
       : "Live weather unavailable. ") +
       risky +
-      " open road segment(s) carry a flood penalty.",
+      " open road segment(s) carry a flood penalty." +
+      (s.weather.source === "Open-Meteo" && s.weather.rain > 0
+        ? " Reported precipitation increases the exercise penalty on those segments."
+        : ""),
   );
+}
+export async function refreshWeather(s, weather) {
+  const effectiveAt = Date.now();
+  const wet = s.weather.source === "Open-Meteo" && s.weather.rain > 0;
+  await assessWeather(s, "Scheduled weather refresh", weather);
+  if (wet !== (s.weather.source === "Open-Meteo" && s.weather.rain > 0)) {
+    const revised = reviewRoutes(s, "Weather context changed", effectiveAt);
+    log(
+      s,
+      "Command",
+      "Weather review",
+      "Updated routing penalty",
+      revised
+        ? revised + " revised mission(s) require review."
+        : "Existing itineraries retained.",
+    );
+  }
 }
 export async function coordinate(
   s,
   trigger,
   { weather = weatherTool, choose = chooseOffer, plan = true } = {},
+  effectiveAt = Date.now(),
 ) {
   await assessWeather(s, trigger, weather);
   const allocations = supplyTool(s);
@@ -177,7 +186,7 @@ export async function coordinate(
     s,
     "Supply",
     "Inventory reconciled",
-    "5 supplier ledgers · 3 demand registers",
+    `${s.suppliers.length} supplier ledgers · ${s.camps.length} demand registers`,
     allocations.length +
       " feasible stock and demand matches after reservations.",
   );
@@ -189,15 +198,16 @@ export async function coordinate(
     s.vehicles.length + " vehicles · capacity and cargo checks",
     fleet.length + " available for assignment.",
   );
-  const revised = reviewRoutes(s, trigger);
-  const offers = routingTool(s, allocations, fleet);
+  const revised = reviewRoutes(s, trigger, effectiveAt);
+  const offers = plan && !revised ? routingTool(s, allocations, fleet) : [];
   log(
     s,
     "Route",
     "Routes evaluated",
     "Dijkstra · " + s.edges.length + " weighted road segments",
-    offers.length +
-      " feasible allocations. " +
+    (plan && !revised
+      ? offers.length + " feasible allocations. "
+      : "Existing mission routes reviewed. ") +
       s.edges.filter((e) => e.blocked).length +
       " blocked segment(s) excluded.",
   );
@@ -243,19 +253,20 @@ export async function coordinate(
       " packs. " +
       decision.reason,
     "Approval",
+    { mode: decision.mode, mission: m.id },
   );
 }
-function reviewRoutes(s, trigger) {
+function reviewRoutes(s, trigger, effectiveAt = Date.now()) {
   let revised = 0;
   for (const m of s.missions.filter(active)) {
     const v = s.vehicles.find((v) => v.id === m.vehicle),
       c = s.camps.find((c) => c.id === m.camp),
       w = s.suppliers.find((w) => w.id === m.supplier);
-    const t = tracker(s, m),
+    const t = tracker(s, m, effectiveAt),
       remaining = m.route.path.slice(t.index),
       collected =
         m.collected || m.route.path.slice(0, t.index + 1).includes(w.node);
-    let pickup = collected ? null : w.node;
+    const pickup = collected ? null : w.node;
     const next = itinerary(s, t.node, pickup, c.node);
     if (
       !v.broken &&
@@ -263,28 +274,37 @@ function reviewRoutes(s, trigger) {
       next &&
       next.path.join() === remaining.join()
     ) {
+      // Keep the full approved itinerary while the tracker advances over it.
+      if (m.status === "Awaiting approval") m.route = next;
       m.alternative = alternate(s, t.node, pickup, c.node, next);
       continue;
     }
-    if (m.status === "Held" && (v.broken || !next)) continue;
+    const holdReason = v.broken
+      ? "Vehicle breakdown. Cargo reserved pending repair."
+      : !next
+        ? "No valid route. Cargo held at the last reached waypoint."
+        : null;
+    if (
+      m.status === "Held" &&
+      holdReason === m.reason &&
+      m.route.path.length === 1
+    )
+      continue;
     v.node = t.node;
     m.collected = collected;
     m.started = 0;
     m.revision++;
     s.replans++;
     revised++;
-    m.route = next ?? { path: [v.node], km: 0, cost: 0 };
-    m.alternative = next ? alternate(s, v.node, pickup, c.node, next) : null;
-    m.status = v.broken || !next ? "Held" : "Awaiting approval";
-    m.reason = v.broken
-      ? "Vehicle breakdown. Cargo reserved pending repair."
-      : !next
-        ? "No valid route. Cargo held at the last reached waypoint."
-        : "Replanned from " +
-          s.nodes[v.node].name +
-          " after " +
-          trigger.toLowerCase() +
-          ".";
+    const feasible = v.broken ? null : next;
+    m.route = feasible ?? { path: [v.node], km: 0, cost: 0 };
+    m.alternative = feasible
+      ? alternate(s, v.node, pickup, c.node, feasible)
+      : null;
+    m.status = holdReason ? "Held" : "Awaiting approval";
+    m.reason =
+      holdReason ??
+      `Replanned from ${s.nodes[v.node].name} after ${trigger.toLowerCase()}.`;
     log(
       s,
       "Route",
@@ -292,6 +312,7 @@ function reviewRoutes(s, trigger) {
       m.id + " · " + trigger,
       m.reason,
       m.status === "Held" ? "Attention" : "Approval",
+      { mission: m.id },
     );
   }
   return revised;
@@ -303,14 +324,14 @@ export const incidentTypes = [
   "Supply shortage",
   "Demand surge",
 ];
-export function incident(s, type, target) {
+export function incident(s, type, target, effectiveAt = Date.now()) {
   requireRule(incidentTypes.includes(type), "Unknown incident type.");
   const m =
     s.missions.find((m) => m.status === "En route") ??
     s.missions.find((m) => m.status === "Awaiting approval");
   let detail, node, edge;
   if (type === "Road closure" || type === "Flooding") {
-    const current = m ? tracker(s, m).index : 0;
+    const current = m ? tracker(s, m, effectiveAt).index : 0;
     const segment = m?.route.path[current + 1]
       ? edgeFor(s, m.route.path[current], m.route.path[current + 1])
       : null;
@@ -336,7 +357,10 @@ export function incident(s, type, target) {
     requireRule(v && !v.broken, "Select an operational vehicle.");
     v.broken = true;
     detail = v.id + " reported a breakdown";
-    node = v.node;
+    const assignment = s.missions.find(
+      (mission) => mission.vehicle === v.id && active(mission),
+    );
+    node = assignment ? tracker(s, assignment, effectiveAt).node : v.node;
   } else if (type === "Supply shortage") {
     const w = target
       ? s.suppliers.find((w) => w.id === target)
@@ -364,7 +388,7 @@ export function incident(s, type, target) {
     detail,
     node,
     edge,
-    at: Date.now(),
+    at: effectiveAt,
   });
 }
 export async function action(s, body, deps) {
@@ -373,8 +397,10 @@ export async function action(s, body, deps) {
   if (type === "coordinate")
     return coordinate(s, "Operator coordination", deps);
   if (type === "incident") {
-    incident(s, body.incident, body.target);
-    return coordinate(s, body.incident, deps);
+    // Freeze affected waypoint positions before weather or model I/O.
+    const effectiveAt = Date.now();
+    incident(s, body.incident, body.target, effectiveAt);
+    return coordinate(s, body.incident, deps, effectiveAt);
   }
   if (type === "repair") {
     const v = s.vehicles.find((v) => v.id === id);
@@ -422,6 +448,8 @@ export async function action(s, body, deps) {
       "Reservation released",
       id,
       "Stock and vehicle allocation released.",
+      "Complete",
+      { mission: id },
     );
     return;
   }

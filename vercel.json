@@ -13,7 +13,7 @@
       "destination": "/api/index"
     },
     {
-      "source": "/((?!api(?:/|$)|assets/|map/|sentinal.svg).*)",
+      "source": "/((?!api(?:/|$)|assets/|fonts/|map/|sentinal.svg).*)",
       "destination": "/index.html"
     }
   ],

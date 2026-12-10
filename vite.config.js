@@ -5,7 +5,7 @@ export default defineConfig({
   build: {
     rollupOptions: {
       output: {
-        manualChunks: { map: ["leaflet"], iconsRenderer: ["react-dom/server"] },
+        manualChunks: { map: ["leaflet"] },
       },
     },
   },

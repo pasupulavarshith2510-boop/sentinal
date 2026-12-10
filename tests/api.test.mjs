@@ -27,6 +27,54 @@ test("persistent API rejects stale writes, runs demo and resets", async () => {
   try {
     const s = await (await fetch(url)).json(),
       id = s.missions[0].id;
+    for (const command of [
+      { type: "incident", incident: "Demand surge", target: null },
+      { type: "approve", id: [] },
+      { type: "restock", qty: -1 },
+      { type: "restock", id: "WH-01", category: "Water", qty: 10001 },
+      { type: "restock", id: "WH-01", category: "Water", qty: 1.5 },
+      { type: "unknown" },
+      { type: "approve" },
+    ])
+      assert.equal(
+        (await post({ version: s.version, ...command })).status,
+        400,
+      );
+    assert.equal(
+      (await post({ type: "approve", version: s.version, id: "unknown" }))
+        .status,
+      409,
+    );
+    assert.equal(
+      (
+        await post({
+          type: "incident",
+          version: s.version,
+          incident: "Road closure",
+          target: "nonexistent-edge",
+        })
+      ).status,
+      409,
+    );
+    const invalidJSON = await fetch(url, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: "{",
+    });
+    assert.equal(invalidJSON.status, 400);
+    assert.deepEqual(await invalidJSON.json(), { error: "Invalid JSON body." });
+    const oversized = await post({ note: "a".repeat(11000) });
+    assert.equal(oversized.status, 413);
+    const foreign = await fetch(url, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        origin: "https://unrelated.example",
+      },
+      body: JSON.stringify({ type: "reset", version: s.version }),
+    });
+    assert.equal(foreign.status, 400);
+    assert.equal((await (await fetch(url)).json()).version, s.version);
     const requests = await Promise.all([
       post({ version: s.version, type: "approve", id }),
       post({ version: s.version, type: "approve", id }),
@@ -34,6 +82,10 @@ test("persistent API rejects stale writes, runs demo and resets", async () => {
     assert.deepEqual(requests.map((r) => r.status).sort(), [200, 409]);
     const approved = await (await fetch(url)).json();
     assert.equal(approved.missions[0].status, "En route");
+    assert.equal(
+      (await post({ version: approved.version, type: "cancel", id })).status,
+      409,
+    );
     const closed = await (
       await post({
         version: approved.version,
